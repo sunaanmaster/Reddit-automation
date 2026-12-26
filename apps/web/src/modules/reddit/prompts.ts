@@ -38,7 +38,15 @@ export const ANALYSIS_PROMPT_VERSION = 'v5';
 // pronouns. Full before/after and how to revert: docs/REPLY-PIPELINE.md,
 // "Draft prompt v5". The one v4 line that was replaced, verbatim:
 //   - No empty hedges: "might be wrong but…", "just my two cents". Be precisely uncertain or say nothing.
-export const DRAFT_PROMPT_VERSION = 'v5';
+// v6 (2026-12-26): the warm-up comment lessons, for project replies. In
+// replyPipeline.ts the write step bans the "X, not Y" contrast and the neat
+// closing line, says things about the company only when its knowledge does, and
+// bans disclosure wording; on "soft" posts every attempt names the company and
+// only naming attempts reach the pick; the pick prefers the plain reply over the
+// polished one (it no longer asks for a stop-scrolling opener). The contrast
+// shape is a reviewer warning, not a discard. Sources now carry their page text.
+// The v5 file is archived at ~/Ai projects/prompt-archive/project-replyPipeline-2026-12-26-before.ts.
+export const DRAFT_PROMPT_VERSION = 'v6';
 
 const ANALYSIS_SYSTEM_PROMPT = `You are an expert B2B content-marketing analyst. You triage Reddit posts to decide if a company should publish a helpful reply.
 

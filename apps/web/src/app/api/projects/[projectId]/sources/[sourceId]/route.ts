@@ -3,6 +3,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/server/admin';
 import { requireProjectPermission, type Caller } from '@/server/auth';
 import { withAuth, jsonBody, badRequest } from '@/server/route';
+import { refreshSourcePage } from '@/server/sourcePages';
 
 type Ctx = { params: Promise<{ projectId: string; sourceId: string }> };
 
@@ -33,8 +34,12 @@ export const PUT = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx) 
   if (url && !/^https?:\/\//i.test(url)) return badRequest('A source URL must start with http:// or https://');
 
   const ref = adminDb().collection('projects').doc(projectId).collection('sources').doc(sourceId);
-  if (!(await ref.get()).exists) return badRequest('That source is no longer here.');
+  const before = await ref.get();
+  if (!before.exists) return badRequest('That source is no longer here.');
+  const urlChanged = (before.get('url') ?? null) !== url;
   await ref.update({
+    // A new link means the stored page text is someone else's page now.
+    ...(urlChanged ? { pageText: FieldValue.delete(), pageError: '', pageReadAtMs: 0 } : {}),
     type,
     title,
     url,
@@ -45,6 +50,8 @@ export const PUT = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx) 
     updatedBy: caller.uid,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  // Read the new page now (through the proxy) so the next draft can use it.
+  if (urlChanged && url) await refreshSourcePage(projectId, sourceId, url).catch(() => {});
   return NextResponse.json({ sourceId, saved: true });
 });
 

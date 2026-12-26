@@ -22,6 +22,10 @@ export interface LlmCallInput {
   temperature: number;
   maxTokens: number;
   json: boolean;
+  /** OpenRouter only: let the model search the web before answering (its
+   *  "web" plugin, run on OpenRouter's side). Ignored by other providers.
+   *  Used by "Verify claims" (modules/reddit/factCheck.ts). */
+  webSearch?: boolean;
 }
 
 export interface LlmCallResult {

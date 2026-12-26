@@ -1,7 +1,14 @@
 # `warmup-autopilot` — what's new since `main`
 
-_Last updated 2026-12-25 (night) · everything below is **in production** (main = this note's commit after today's ship). The 25 Dec, 24 Dec, 22 Dec and 20 Dec agent changes need UPDATE.bat on the server. The account health check is **on for every account** once the server is updated._
+_Last updated 2026-12-26 · everything below is **in production** (main = this note's commit after today's ship). The 25 Dec, 24 Dec, 22 Dec and 20 Dec agent changes need UPDATE.bat on the server. The account health check is **on for every account** once the server is updated._
 
+
+## Project replies read more like a member, and can be fact-checked (new — 26 Dec, Engage)
+- Project replies now follow the same lessons as warm-up comments: no "it's not X, it's Y" phrasing, no tidy summing-up line, and the plainer version is preferred over the polished one.
+- When the analysis says to mention the company softly, every version now names it — before, the company was often left out.
+- Replies no longer add "disclosure" lines, and only say things about the company that its own knowledge says.
+- Each knowledge link now keeps the text of the page itself, so a reply that points to a company guide describes what the guide really says.
+- A new **Verify claims** button on each draft checks every claim against the company's knowledge first, then searches the web for anything else. If a claim fails, it writes a corrected version next to the original so you can pick.
 
 ## Account health check (new — 25 Dec, agent + Engage, ON for every account)
 - During warm-ups the agent now notices Reddit's "this account has been banned" banner and flags the account. The first time, it opens the inbox as the banner suggests and saves Reddit's message.

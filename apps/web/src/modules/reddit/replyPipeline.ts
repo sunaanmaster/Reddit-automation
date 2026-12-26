@@ -41,6 +41,10 @@ type Mention = RedditOpportunityAnalysis['mentionRecommendation'];
 /** The most a reply on a client's behalf runs, whatever the room does. */
 export const REPLY_MAX_WORDS = 200;
 
+/** How much of a source page goes into the write prompt. Only the sources the
+ *  analysis flagged for this post are included, usually one or two. */
+export const PAGE_TEXT_CHARS = 6000;
+
 function trim(s: string, max: number): string {
   const t = s.trim().replace(/\s+/g, ' ');
   return t.length <= max ? t : `${t.slice(0, max)}…`;
@@ -163,6 +167,9 @@ function formatRelevantSources(allSources: RedditSource[], relevantIds: string[]
       const parts = [`[${s.sourceId}] ${s.title}`];
       if (s.summary) parts.push(`  ${s.summary}`);
       if (s.keyPoints.length > 0) parts.push(`  Key points: ${s.keyPoints.join('; ')}`);
+      // The page itself, read through the proxy (server/sourcePages.ts) — what
+      // the company's guide actually says, not only the summary typed in.
+      if (s.pageText) parts.push(`  Page text (what the page actually says):\n${trim(s.pageText, PAGE_TEXT_CHARS)}`);
       return parts.join('\n');
     })
     .join('\n\n');
@@ -356,10 +363,14 @@ DRAFT RULES
 - Every "them", "they" and "it" must clearly point to what you mean. In a fan community, "them" next to a rival team means the rival.
 - Brand mention level MUST match the analysis recommendation:
   * "yes": clearly state the company as a relevant answer (but still grounded in the user's problem)
-  * "soft": name the company or one of its products once, where it serves the point, in the third person — never push, and no invented personal experience of it
+  * "soft": name the company or one of its products once IN EVERY ATTEMPT, where it serves the point, in the third person — never push, and no invented personal experience of it
   * "no": do NOT name the company at all. Provide value, then stop.
 - No external links unless the analysis specifically calls for one AND the post is asking for a resource.
 - Strip AI tells: no em-dashes overload, no "great question", no listicles where prose works.
+- NEVER the contrast shape. No "X, not Y". No "it's not X, it's Y". No "X explains A but not B". No "the real issue / the useful version / the problem is". This is the clearest sign a comment was written by an AI.
+- No neat conclusion at the end. Stop when the thought stops.
+- Say something about the company (what it offers, how it works or prices, what its guides cover) only if the company context or the knowledge above says it. When you point to one of its guides, describe only what that guide's text says.
+- No disclosure wording of any kind: no "disclosure", "disclosing", "full disclosure", "disclaimer", and no aside about who you are mentioning.
 - Never use any of the company's forbidden phrases.
 - Each attempt is reply text only. No preamble, no label, no quotes around it, no signature.`;
 
@@ -385,6 +396,7 @@ export function buildReplyPrompt(
   refinement: Refinement,
   room: ReplyRoom,
   instructions: readonly DraftingInstruction[] = [],
+  fixNotes: readonly string[] = [],
 ): { system: string; user: string } {
   const user = [
     'COMPANY CONTEXT',
@@ -414,6 +426,9 @@ export function buildReplyPrompt(
     'HOW PEOPLE WRITE HERE',
     ...room.lines,
     '',
+    ...(fixNotes.length
+      ? ['A FACT CHECK OF AN EARLIER VERSION FOUND THESE PROBLEMS — do not repeat them:', ...fixNotes.map((n) => `- ${n}`), '']
+      : []),
     `Write ${CANDIDATE_COUNT} attempts now.`,
   ].join('\n');
 
@@ -456,7 +471,15 @@ export function companyTerms(project: Pick<RedditProject, 'name' | 'websiteUrl'>
 }
 
 export function namesCompany(text: string, terms: string[]): boolean {
-  return terms.some((t) => new RegExp(`(^|[^a-z0-9])${escapeRe(t)}([^a-z0-9]|$)`, 'i').test(text));
+  if (terms.some((t) => new RegExp(`(^|[^a-z0-9])${escapeRe(t)}([^a-z0-9]|$)`, 'i').test(text))) return true;
+  // A project named "billinghawk" is written "Billing Hawk" (2026-12-26): match
+  // the name with spaces and hyphens ignored. Six letters or more, so a short
+  // name cannot turn up inside ordinary words run together.
+  const squashed = text.toLowerCase().replace(/[\s-]+/g, '');
+  return terms.some((t) => {
+    const k = t.toLowerCase().replace(/[\s-]+/g, '');
+    return k.length >= 6 && squashed.includes(k);
+  });
 }
 
 /**
@@ -487,9 +510,22 @@ export function claimsAffiliation(text: string, terms: string[]): boolean {
     `\\b(?:we|us|here|our (?:team|side))\\s+at\\s+${co}`,
     // "disclosure: …", "full disclosure, …", "disclaimer: …" — there is nothing to disclose
     `\\b(?:full\\s+)?(?:disclosure|disclaimer)\\s*[:,\\-—]`,
+    // "and yeah, disclosing that's the company I'm mentioning", "full disclosure"
+    `\\bdisclosing\\b`,
+    `\\b(?:full|quick|small|honest)\\s+disclosure\\b`,
   ];
   return patterns.some((re) => new RegExp(re, 'i').test(text));
 }
+
+/** The contrast shapes the warm-up comments dropped (2026-12-24). In a project
+ *  reply they are a warning, not a discard: a technical answer sometimes needs
+ *  "fee-for-service, not Medicare Advantage". */
+const CONTRAST_TELLS: [RegExp, string][] = [
+  [/[a-z'’]\s*,\s*not\s+(just\s+)?(a|an|the|his|her|their|my|every|form|quality|psychology|[a-z]+(ing|ion|ness|ity|ism))\b/i, '"X, not Y"'],
+  [/\b(isn'?t|wasn'?t|is not|was not|aren'?t)\s+(about\s+)?[^.,;?!]{1,40}[,;]\s*(it'?s|it is|it was|that'?s|they'?re)\b/i, '"not X, it\'s Y"'],
+  [/\bexplains?\b[^.?!]{1,60}\bbut not\b/i, '"explains A but not B"'],
+  [/\bthe (real|useful|actual|only|bigger) (issue|problem|question|point|version|story|thing) (here )?is\b/i, '"the real issue is"'],
+];
 
 export interface ReplyCheck {
   /** Rules a reply may never break. A candidate with one is discarded. */
@@ -515,7 +551,9 @@ export function checkReply(
   // disclosure belongs (some briefs ask for one) or whether to edit it out.
   if (claimsAffiliation(body, terms)) soft.push('states a connection to the company (a disclosure) — keep it only if this post should disclose');
   if (ctx.mention === 'no' && named) hard.push('names the company in a reply that must not mention it');
-  if (ctx.mention === 'yes' && !named) soft.push('does not name the company, though the analysis said to');
+  if ((ctx.mention === 'yes' || ctx.mention === 'soft') && !named) soft.push('does not name the company, though the analysis said to');
+  const shapes = CONTRAST_TELLS.filter(([re]) => re.test(body)).map(([, label]) => label);
+  if (shapes.length) soft.push(`uses the ${shapes.join(' and ')} shape, which reads as AI-written`);
 
   const lower = body.toLowerCase();
   for (const phrase of ctx.project.forbiddenPhrases) {
@@ -543,7 +581,7 @@ Choose the ONE that fits this thread best. A person reviews your choice before a
 Judge on:
 - Does it make the point the ANGLE asks for, and only that point?
 - Does it add to what the thread already has, or does it read as if the comments were never seen?
-- Would the first sentence make someone stop scrolling? Replies are read collapsed.
+- Does it read like a regular member typing casually, in plain everyday words? Prefer the plain one over the polished, written-sounding one. Avoid anything that reads as analysis or uses the "X, not Y" contrast.
 - Is it the size and shape of the comments already doing well here?
 - Does the company mention match the stated level, and read as part of the answer and not as a pitch?
 - Does it name the company only as an outsider would? A reply that claims to work for, with or on behalf of the company is disqualified.
@@ -618,6 +656,9 @@ export interface ReplyInput {
   /** The live thread, or null when it could not be read. A reply is still
    *  written without it — as a thin thread — and the outcome says so. */
   thread: ThreadSnapshot | null;
+  /** From "Verify claims": what the fact check found wrong with an earlier
+   *  version of this reply. The rewrite is told not to repeat it. */
+  fixNotes?: readonly string[];
 }
 
 export interface ReplyOutcome {
@@ -686,7 +727,7 @@ export async function draftProjectReply(deps: ReplyDeps, input: ReplyInput): Pro
     // High temperature: the one place variety is wanted. Three attempts at a
     // cautious setting are three paraphrases.
     await deps.ask({
-      ...buildReplyPrompt(project, sources, post, comments, analysis, refinement, room, instructions),
+      ...buildReplyPrompt(project, sources, post, comments, analysis, refinement, room, instructions, input.fixNotes ?? []),
       temperature: 0.9,
       maxTokens: 1400,
     }),
@@ -700,8 +741,11 @@ export async function draftProjectReply(deps: ReplyDeps, input: ReplyInput): Pro
     .map((c) => ({ text: c.text, reasons: c.check.hard }));
   // Clean attempts first, so both the picker's fallback and the reviewer's
   // alternates lead with the ones nothing was found against.
-  const survivors = checked
-    .filter((c) => !c.check.hard.length)
+  // A brand post ("yes"/"soft") must name the brand: when some attempts do,
+  // only those go to the pick — the picker otherwise prefers the plug-free one.
+  const unbroken = checked.filter((c) => !c.check.hard.length);
+  const naming = mention === 'no' ? [] : unbroken.filter((c) => namesCompany(c.text, companyTerms(project)));
+  const survivors = (naming.length ? naming : unbroken)
     .sort((a, b) => a.check.soft.length - b.check.soft.length);
   if (!survivors.length) {
     const why = [...new Set(rejected.flatMap((r) => r.reasons))].join('; ');

@@ -61,14 +61,33 @@ export const POST = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx)
   const { projectId } = await ctx.params;
   await requireProjectPermission(caller, projectId, 'drafts.generate');
 
-  const { itemId, analysisId, withMention } = await jsonBody<{
+  const body0 = await jsonBody<{
     itemId?: string;
     analysisId?: string;
+    /** "Verify claims" found problems in this draft: write the post's reply
+     *  again, told what to fix. The new draft is a revision of this one and
+     *  the original stays for the reviewer to compare. */
+    fixOf?: string;
     /** The reviewer asked for a brand reply on this post, whatever the
      *  analysis recommended. A human reviews the draft before anything is
      *  posted, so the choice is theirs. */
     withMention?: boolean;
   }>(req);
+  let { itemId, analysisId } = body0;
+  let { withMention } = body0;
+  let fixNotes: string[] = [];
+  const fixOf = typeof body0.fixOf === 'string' && body0.fixOf ? body0.fixOf : null;
+  if (fixOf) {
+    const prior = await getDraft(projectId, fixOf);
+    if (!prior) return badRequest('That draft is not in this project.');
+    const v = prior.verification as { fixNotes?: unknown } | undefined;
+    fixNotes = Array.isArray(v?.fixNotes) ? v!.fixNotes.filter((x): x is string => typeof x === 'string') : [];
+    if (!fixNotes.length) return badRequest('Verify this draft first — there is nothing to fix yet.');
+    itemId = prior.itemId as string;
+    analysisId = prior.analysisId as string;
+    // Keep the reviewer's earlier "with a brand mention" choice.
+    withMention = (prior.pipeline as { mentionByReviewer?: boolean } | undefined)?.mentionByReviewer === true;
+  }
   if (!itemId) return badRequest('An itemId is required.');
   if (!analysisId) return badRequest('An analysisId is required.');
 
@@ -193,6 +212,7 @@ export const POST = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx)
         analysis,
         instructions: instructions.active,
         thread,
+        fixNotes,
       },
     );
   } catch (err) {
@@ -227,6 +247,7 @@ export const POST = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx)
     alternates: outcome.alternates,
     rejected: outcome.rejected,
     mentionByReviewer,
+    fixNotes,
   };
 
   const draftId = await createDraft(projectId, {
@@ -237,7 +258,7 @@ export const POST = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx)
     // against exactly what the model wrote.
     aiOriginalBody: body,
     reviewerNotes: '',
-    revisionOf: null,
+    revisionOf: fixOf,
     model: model.providerModelId,
     promptVersion: DRAFT_PROMPT_VERSION,
     // WHAT THIS REPLY WAS WRITTEN UNDER. Two drafts on the same post are only

@@ -34,7 +34,7 @@ export const REASONING_BUDGET = 1024;
 export async function callOpenAiCompatible(
   provider: LlmProviderMeta,
   model: ResolvedModel,
-  { system, user, temperature, maxTokens, json }: LlmCallInput,
+  { system, user, temperature, maxTokens, json, webSearch }: LlmCallInput,
 ): Promise<LlmCallResult> {
   // A model that thinks by default spends part of `max_tokens` reasoning. Every
   // caller sized its budget for the ANSWER (analysis asks for 800), so on a long
@@ -61,6 +61,7 @@ export async function callOpenAiCompatible(
         temperature,
         max_tokens: maxTokens + (think ? reasoningBudget : 0),
         ...(thinks ? { reasoning: think ? { max_tokens: reasoningBudget } : { enabled: false } } : {}),
+        ...(webSearch && model.provider === 'openrouter' ? { plugins: [{ id: 'web', max_results: 6 }] } : {}),
       }),
     });
 

@@ -74,6 +74,12 @@ function newDispatcher(): ProxyAgent | null {
   return cfg ? new ProxyAgent(cfg) : null;
 }
 
+/** The same proxy, for other server reads (source pages). Null when no proxy
+ *  is configured — callers must then NOT fetch: nothing goes out direct. */
+export function proxyDispatcher(): ProxyAgent | null {
+  return newDispatcher();
+}
+
 interface RetryOpts {
   maxRetries?: number; // extra attempts after the first (default 2)
   baseDelayMs?: number; // backoff base when no Retry-After header (default 1000)

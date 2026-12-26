@@ -19,6 +19,7 @@ import {
   Check,
   Send,
   Footprints,
+  ShieldCheck,
 } from 'lucide-react';
 import PageHeader from '@/components/PageHeader';
 import DraftEditor from '@/components/DraftEditor';
@@ -90,7 +91,53 @@ interface Draft {
   /** What the reply was written to, once drafting started reading the live
    *  thread (prompt v4). Null on every draft written before that. */
   pipeline: DraftPipeline | null;
+  /** Set on a draft written by "Verify claims" to fix an earlier one. */
+  revisionOf: string | null;
+  verification: Verification | null;
 }
+
+/** "Verify claims" (modules/reddit/factCheck.ts), as saved on the draft. */
+interface VerifiedClaim {
+  claim: string;
+  kind: 'company' | 'fact';
+  verdict: 'backed' | 'confirmed' | 'unbacked' | 'contradicted' | 'not_found' | 'not_checked';
+  source?: string;
+  quote?: string;
+  url?: string;
+}
+interface Verification {
+  atMs: number;
+  claims: VerifiedClaim[];
+  needsRewrite: boolean;
+  webSearched: boolean;
+}
+
+function readVerification(raw: unknown): Verification | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const claims = Array.isArray(o.claims)
+    ? (o.claims as Record<string, unknown>[])
+        .filter((c) => c && typeof c.claim === 'string')
+        .map((c) => ({
+          claim: c.claim as string,
+          kind: c.kind === 'company' ? ('company' as const) : ('fact' as const),
+          verdict: (typeof c.verdict === 'string' ? c.verdict : 'not_found') as VerifiedClaim['verdict'],
+          source: typeof c.source === 'string' ? c.source : undefined,
+          quote: typeof c.quote === 'string' ? c.quote : undefined,
+          url: typeof c.url === 'string' ? c.url : undefined,
+        }))
+    : [];
+  return { atMs: Number(o.atMs) || 0, claims, needsRewrite: o.needsRewrite === true, webSearched: o.webSearched === true };
+}
+
+const VERDICT_MARK: Record<VerifiedClaim['verdict'], { mark: string; label: string }> = {
+  backed: { mark: '✅', label: "in the company's knowledge" },
+  confirmed: { mark: '✅', label: 'confirmed on the web' },
+  unbacked: { mark: '❌', label: "not in the company's knowledge" },
+  contradicted: { mark: '❌', label: 'contradicted' },
+  not_found: { mark: '⚠️', label: 'not found — check it yourself' },
+  not_checked: { mark: '⚠️', label: 'not checked (this model cannot search the web)' },
+};
 
 interface DraftPipeline {
   threadRead: boolean;
@@ -232,6 +279,8 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  /** "Verify claims" progress per draft id: what it is doing right now. */
+  const [verifying, setVerifying] = useState<Record<string, string>>({});
 
   // Optimistic curation overlay, keyed by itemId. Cleared once the live
   // subscription reports the same value the server wrote (see the effect below).
@@ -410,6 +459,8 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
             model: (d.model as string) ?? '',
             instructionIds: Array.isArray(d.instructionIds) ? (d.instructionIds as string[]) : null,
             pipeline: readPipeline(d.pipeline),
+            revisionOf: typeof d.revisionOf === 'string' && d.revisionOf ? d.revisionOf : null,
+            verification: readVerification(d.verification),
           })),
         } satisfies Item;
       })
@@ -776,6 +827,35 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
       setError(err instanceof ApiError ? err.message : 'Could not draft a reply.');
     } finally {
       setBusy(null);
+    }
+  }
+
+  /** Verify a draft's claims; when one fails, write a fixed version and verify
+   *  that too. Three requests, each inside the server's time limit. */
+  async function verifyClaims(d: Draft) {
+    const stage = (key: string, text: string | null) =>
+      setVerifying((v) => {
+        const next = { ...v };
+        if (text) next[key] = text;
+        else delete next[key];
+        return next;
+      });
+    setError(null);
+    stage(d.draftId, 'Checking claims…');
+    try {
+      const { verification } = await apiPost<{ verification: { needsRewrite: boolean } }>(
+        `/api/projects/${projectId}/reddit/draft/verify`,
+        { draftId: d.draftId },
+      );
+      if (!verification.needsRewrite) return;
+      stage(d.draftId, 'A claim failed — writing a fixed version…');
+      const fixed = await apiPost<{ draftId: string }>(`/api/projects/${projectId}/reddit/draft`, { fixOf: d.draftId });
+      stage(d.draftId, 'Checking the fixed version…');
+      await apiPost(`/api/projects/${projectId}/reddit/draft/verify`, { draftId: fixed.draftId });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not verify the claims.');
+    } finally {
+      stage(d.draftId, null);
     }
   }
 
@@ -1147,7 +1227,7 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
                 <div key={d.draftId} className="draft">
                   <div className="card-head">
                     <span className="eyebrow-muted">
-                      Draft reply
+                      {d.revisionOf ? 'Draft reply · fixed after a fact check' : 'Draft reply'}
                       <span className="text-faint" style={{ marginLeft: 8, fontWeight: 400, textTransform: 'none' }}>
                         {modelLabel(d.model)}
                         {instructionNote(d)}
@@ -1168,6 +1248,14 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
                           title="Edit this reply"
                         >
                           <PenLine size={13} /> Edit
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => verifyClaims(d)}
+                          disabled={busy === d.draftId || !!verifying[d.draftId]}
+                          title="Check this reply's claims against the company's knowledge, then the web. If one fails, a fixed version is written next to this one."
+                        >
+                          <ShieldCheck size={13} /> {verifying[d.draftId] ? 'Verifying…' : d.verification ? 'Verify again' : 'Verify claims'}
                         </button>
                         <button
                           className="btn btn-ghost btn-sm"
@@ -1203,6 +1291,36 @@ export default function OpportunitiesPage({ params }: { params: Promise<{ projec
                     />
                   ) : (
                     <p className="draft-body">{d.body}</p>
+                  )}
+
+                  {verifying[d.draftId] && <p className="text-muted small">{verifying[d.draftId]}</p>}
+                  {d.verification && (
+                    <div className="stack" style={{ marginTop: 8, gap: 4 }}>
+                      <span className="eyebrow-muted">
+                        Claims checked{d.verification.webSearched ? ' · knowledge, then the web' : " · company's knowledge"}
+                      </span>
+                      {d.verification.claims.length === 0 && <p className="text-faint small">No checkable claims in this reply.</p>}
+                      {d.verification.claims.map((c, i) => (
+                        <p key={i} className="small">
+                          {VERDICT_MARK[c.verdict]?.mark ?? '⚠️'} {c.claim}{' '}
+                          <span className="text-faint">
+                            — {VERDICT_MARK[c.verdict]?.label ?? c.verdict}
+                            {c.quote ? `: “${c.quote}”` : ''}
+                            {c.url && (
+                              <>
+                                {' '}
+                                <a href={c.url} target="_blank" rel="noreferrer">
+                                  source
+                                </a>
+                              </>
+                            )}
+                          </span>
+                        </p>
+                      ))}
+                      {d.verification.needsRewrite && (
+                        <p className="text-muted small">A fixed version was written alongside this one — compare and keep the better.</p>
+                      )}
+                    </div>
                   )}
 
                   {d.pipeline && (

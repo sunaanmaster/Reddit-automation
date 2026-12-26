@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/server/admin';
 import { requireProjectPermission, type Caller } from '@/server/auth';
+import { refreshSourcePage } from '@/server/sourcePages';
 import { withAuth, jsonBody, badRequest } from '@/server/route';
 
 // Knowledge sources — what the client can credibly speak to.
@@ -80,6 +81,10 @@ export const POST = withAuth<Ctx>(async (req: Request, caller: Caller, ctx: Ctx)
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   });
+
+  // Read the page now (through the proxy) so drafts and "Verify claims" see
+  // what it actually says. A page that refuses is retried later by Verify.
+  if (type === 'url' && url) await refreshSourcePage(projectId, ref.id, url).catch(() => {});
 
   return NextResponse.json({ sourceId: ref.id, title }, { status: 201 });
 });

@@ -351,6 +351,12 @@ export interface RedditSource {
   keyPoints: string[];
   answerAngles: string[];
   relatedProblems: string[];
+  /** The page at `url`, as text, read through the proxy (server/sourcePages.ts).
+   *  Absent until first read; the writer and "Verify claims" use it. */
+  pageText?: string;
+  pageReadAtMs?: number;
+  /** Why the last read failed (some sites refuse the proxy). */
+  pageError?: string;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;

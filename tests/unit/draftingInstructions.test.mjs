@@ -230,5 +230,6 @@ test('the draft prompt version moved when the builder did', () => {
   // v2 drafts were written without any instruction support, and v3 drafts
   // without ever seeing the thread; comparing across either line on prompt
   // version alone would be misleading. v5 (2026-12-10) holds opinions loosely.
-  assert.equal(DRAFT_PROMPT_VERSION, 'v5');
+  // v6 (2026-12-26) brings the warm-up comment lessons to project replies.
+  assert.equal(DRAFT_PROMPT_VERSION, 'v6');
 });
